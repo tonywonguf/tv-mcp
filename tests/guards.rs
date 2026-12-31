@@ -1,0 +1,416 @@
+//! End-to-end tests of the input guards: the real server with a fake adb.
+
+mod common;
+use common::*;
+use serde_json::json;
+
+#[test]
+fn input_to_testapp_turns_on_the_test_run_guard_first() {
+    let mut tv = Tv::new("dry", TESTAPP);
+    tv.set("ui.xml", &Tv::screen(&["Play", "Search"], 0));
+    tv.call("key", json!({"keys": "down down"})).unwrap();
+    assert_eq!(tv.sent(), ["DRY", "DPAD_DOWN", "DPAD_DOWN"]);
+    tv.call("key", json!({"keys": "ok", "long": true})).unwrap();
+    assert_eq!(
+        tv.sent(),
+        ["DRY", "input keyevent --longpress KEYCODE_DPAD_CENTER"]
+    );
+    tv.call("tap", json!({"x": 5, "y": 6})).unwrap();
+    assert_eq!(tv.sent(), ["DRY", "input tap 5 6"]);
+    tv.call("select", json!({"text": "Play"})).unwrap();
+    assert_eq!(tv.sent(), ["DRY", "DPAD_CENTER"]);
+    tv.call("select", json!({"text": "Play", "click": false}))
+        .unwrap();
+    assert_eq!(tv.sent(), ["DRY"]);
+    tv.call("text", json!({"text": "a b", "submit": true}))
+        .unwrap();
+    assert_eq!(tv.sent(), ["DRY", "input text a%sb", "ENTER"]);
+    tv.call("media", json!({"action": "vol_up"})).unwrap();
+    assert_eq!(tv.sent(), ["DRY", "VOLUME_UP"]);
+    tv.call("media", json!({"action": "next"})).unwrap();
+    assert_eq!(tv.sent(), ["DRY", "MEDIA_NEXT"]);
+    tv.call("shell", json!({"cmd": "input keyevent 23"}))
+        .unwrap();
+    assert_eq!(tv.sent(), ["DRY", "input keyevent 23"]);
+}
+
+#[test]
+fn reads_and_other_apps_do_not_touch_the_test_run_guard() {
+    let mut tv = Tv::new("nodry", TUBE);
+    tv.call("key", json!({"keys": "down ok"})).unwrap();
+    assert_eq!(tv.sent(), ["DPAD_DOWN", "DPAD_CENTER"]);
+    tv.set("fg", TESTAPP);
+    tv.call("state", json!({})).unwrap();
+    tv.call("media", json!({"action": "volume"})).unwrap();
+    tv.call("media", json!({"action": "status"})).unwrap();
+    assert!(tv.sent().is_empty());
+}
+
+#[test]
+fn a_key_that_opens_testapp_turns_on_the_guard_before_the_next_key() {
+    let mut tv = Tv::new("open", TUBE);
+    tv.set("after/KEYCODE_DPAD_CENTER/fg", TESTAPP);
+    tv.call("key", json!({"keys": "down ok down down", "delay_ms": 0}))
+        .unwrap();
+    assert_eq!(
+        tv.sent(),
+        [
+            "DPAD_DOWN",
+            "DPAD_CENTER",
+            "DRY",
+            "DPAD_DOWN KEYCODE_DPAD_DOWN"
+        ]
+    );
+    tv.set("fg", TUBE);
+    tv.call("launch", json!({"app": "org.example.testapp"}))
+        .unwrap();
+    assert_eq!(
+        tv.sent(),
+        ["DRY", "am start -n org.example.testapp/.MainActivity"]
+    );
+    tv.call("launch", json!({"app": "youtube"})).unwrap();
+    assert_eq!(tv.sent(), ["am start -n org.smarttube.stable/.Main"]);
+}
+
+#[test]
+fn no_key_goes_to_testapp_when_the_guard_does_not_turn_on() {
+    let mut tv = Tv::new("dryfail", TESTAPP);
+    tv.set("dry", "\n1000\n");
+    let e = tv.call("key", json!({"keys": "ok"})).unwrap_err();
+    assert!(e.contains("test-run guard did not turn on"), "{e}");
+    assert_eq!(tv.sent(), ["DRY"]);
+}
+
+#[test]
+fn a_walk_to_factory_reset_stops_before_ok() {
+    let mut tv = Tv::new("reset", SETTINGS);
+    tv.set("ui.xml", &Tv::screen(&["About", "Factory reset"], 0));
+    tv.set(
+        "after/KEYCODE_DPAD_RIGHT/ui.xml",
+        &Tv::screen(&["About", "Factory reset"], 1),
+    );
+    let r = tv.call("key", json!({"keys": "right ok ok"}));
+    assert!(
+        r.as_ref().unwrap_err().contains("(1 of 3 keys were sent)"),
+        "{r:?}"
+    );
+    refused(r, "Factory reset");
+    assert_eq!(tv.sent(), ["DPAD_RIGHT"]);
+    // A refused key is not our input: it must not hide the input of a person.
+    let own = tv.dir.join("state/tv-mcp/last-input");
+    std::fs::remove_file(&own).unwrap();
+    refused(tv.call("key", json!({"keys": "ok"})), "Factory reset");
+    assert!(!own.exists());
+    // `force` does not open this door.
+    refused(
+        tv.call("key", json!({"keys": "23", "force": true})),
+        "Factory reset",
+    );
+    refused(
+        tv.call("key", json!({"keys": "enter", "long": true})),
+        "Factory reset",
+    );
+    refused(
+        tv.call("key", json!({"keys": "right ok", "delay_ms": 0})),
+        "Factory reset",
+    );
+    assert_eq!(tv.sent(), ["DPAD_RIGHT"]);
+    refused(
+        tv.call("select", json!({"text": "Factory reset"})),
+        "Factory reset",
+    );
+    refused(
+        tv.call("tap", json!({"text": "Factory reset"})),
+        "Factory reset",
+    );
+    refused(tv.call("tap", json!({"x": 250, "y": 50})), "Factory reset");
+    refused(
+        tv.call("text", json!({"text": "a", "submit": true})),
+        "Factory reset",
+    );
+    refused(tv.call("text", json!({"text": "a b"})), "Factory reset");
+    refused(
+        tv.call("shell", json!({"cmd": "input tap 250 50"})),
+        "raw input",
+    );
+    refused(
+        tv.call("shell", json!({"cmd": "cmd input keyevent 23"})),
+        "raw input",
+    );
+    assert!(tv.sent().is_empty());
+    // Other rows, moves and the way out operate.
+    tv.call("select", json!({"text": "Factory reset", "click": false}))
+        .unwrap();
+    tv.call("tap", json!({"text": "About"})).unwrap();
+    tv.call("key", json!({"keys": "left back home"})).unwrap();
+    assert_eq!(tv.sent(), ["input tap 50 50", "DPAD_LEFT", "BACK", "HOME"]);
+    tv.set("ui.xml", &Tv::screen(&["About", "Factory reset"], 0));
+    tv.call("key", json!({"keys": "ok"})).unwrap();
+    assert_eq!(tv.sent(), ["DPAD_CENTER"]);
+}
+
+#[test]
+fn a_settings_screen_that_opens_in_the_middle_is_checked() {
+    let mut tv = Tv::new("middle", TUBE);
+    tv.set("ui.xml", &Tv::screen(&["Erase everything"], 0));
+    tv.set("after/KEYCODE_SETTINGS/fg", SETTINGS);
+    refused(
+        tv.call("key", json!({"keys": "settings ok"})),
+        "Erase everything",
+    );
+    assert_eq!(tv.sent(), ["SETTINGS"]);
+    tv.set("fg", TUBE);
+    refused(
+        tv.call("shell", json!({"cmd": "input keyevent 176 23"})),
+        "Use the key tool",
+    );
+    assert!(tv.sent().is_empty());
+    tv.call("shell", json!({"cmd": "input keyevent 20 20 23"}))
+        .unwrap();
+    assert_eq!(tv.sent(), ["input keyevent 20 20 23"]);
+}
+
+#[test]
+fn a_settings_screen_that_cannot_be_read_gets_no_push() {
+    let mut tv = Tv::new("nodump", SETTINGS);
+    refused(
+        tv.call("key", json!({"keys": "down ok"})),
+        "cannot read this Settings screen",
+    );
+    assert_eq!(tv.sent(), ["DPAD_DOWN"]);
+    refused(
+        tv.call("tap", json!({"x": 5, "y": 5})),
+        "cannot read this Settings screen",
+    );
+    assert!(tv.sent().is_empty());
+}
+
+#[test]
+fn nothing_goes_to_the_tv_while_a_person_watches() {
+    let mut tv = Tv::new("watch", TUBE);
+    tv.set("sessions", PLAYS);
+    tv.set("ui.xml", &Tv::screen(&["Play"], 0));
+    for (tool, args) in [
+        ("key", json!({"keys": "down"})),
+        ("text", json!({"text": "a"})),
+        ("tap", json!({"x": 1, "y": 1})),
+        ("select", json!({"text": "Play"})),
+        ("launch", json!({"app": "youtube"})),
+        ("media", json!({"action": "pause"})),
+        ("media", json!({"action": "volume", "level": 3})),
+        ("shell", json!({"cmd": "input keyevent 4"})),
+        (
+            "shell",
+            json!({"cmd": "am force-stop org.smarttube.stable"}),
+        ),
+    ] {
+        refused(tv.call(tool, args), "org.smarttube.stable plays");
+    }
+    assert!(tv.sent().is_empty());
+    // Reads stay open.
+    for (tool, args) in [
+        ("state", json!({})),
+        ("ui", json!({})),
+        ("media", json!({"action": "volume"})),
+        ("shell", json!({"cmd": "getprop ro.product.model"})),
+    ] {
+        tv.call(tool, args).unwrap();
+    }
+    assert_eq!(tv.sent(), ["getprop ro.product.model"]);
+    // The user asked for it. The next action needs `force` again: a person still watches.
+    tv.call("media", json!({"action": "vol_up", "force": true}))
+        .unwrap();
+    assert_eq!(tv.sent(), ["VOLUME_UP"]);
+    refused(tv.call("key", json!({"keys": "down"})), "plays");
+}
+
+#[test]
+fn playback_that_the_agent_started_is_not_a_person() {
+    let mut tv = Tv::new("own", TUBE);
+    tv.set("after/KEYCODE_DPAD_CENTER/sessions", PLAYS);
+    tv.call("key", json!({"keys": "ok"})).unwrap();
+    tv.call("media", json!({"action": "next"})).unwrap();
+    tv.call("tap", json!({"x": 1, "y": 1})).unwrap();
+    assert_eq!(tv.sent(), ["DPAD_CENTER", "MEDIA_NEXT", "input tap 1 1"]);
+    // Then a person takes the remote.
+    tv.set("last", "60000");
+    refused(tv.call("key", json!({"keys": "down"})), "plays");
+}
+
+#[test]
+fn playback_that_the_agent_started_long_ago_can_have_a_person() {
+    let mut tv = Tv::new("old", TUBE);
+    tv.set("sessions", PLAYS);
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    tv.set("state/tv-mcp/last-input", &format!("5000 {}\n", now - 1700));
+    tv.call("key", json!({"keys": "down"})).unwrap();
+    assert_eq!(tv.sent(), ["DPAD_DOWN"]);
+    // The action saved its own time, and it is in the log.
+    let saved = std::fs::read_to_string(tv.dir.join("state/tv-mcp/last-input")).unwrap();
+    let at: u64 = saved.split_whitespace().nth(1).unwrap().parse().unwrap();
+    assert!((now..now + 30).contains(&at), "{saved}");
+    let log = std::fs::read_to_string(tv.dir.join("state/tv-mcp/actions.log")).unwrap();
+    assert!(log.contains(" key KEYCODE_DPAD_DOWN"), "{log}");
+    tv.set("state/tv-mcp/last-input", &format!("5000 {}\n", now - 1900));
+    refused(tv.call("key", json!({"keys": "down"})), "plays");
+}
+
+#[test]
+fn a_person_who_watches_testapp_keeps_the_watch_reports() {
+    let mut tv = Tv::new("real", TESTAPP);
+    tv.set(
+        "sessions",
+        &PLAYS.replace("org.smarttube.stable", "org.example.testapp"),
+    );
+    tv.call("media", json!({"action": "next", "force": true}))
+        .unwrap();
+    assert_eq!(tv.sent(), ["MEDIA_NEXT"]);
+}
+
+fn button(rid: &str, text: &str, x: i32, focused: bool) -> String {
+    format!("<node text=\"{text}\" resource-id=\"{rid}\" focusable=\"true\" clickable=\"true\" focused=\"{focused}\" bounds=\"[{x},0][{},100]\"/>", x + 100)
+}
+fn page(nodes: &[String]) -> String {
+    format!(
+        "<?xml version='1.0'?><hierarchy rotation=\"0\">{}</hierarchy>",
+        nodes.concat()
+    )
+}
+
+/// Each way to push the element with the focus, which is `label` at x.
+fn no_way_in(tv: &mut Tv, label: &str, x: i32) {
+    for (tool, args) in [
+        ("key", json!({"keys": "ok"})),
+        ("key", json!({"keys": "enter", "long": true})),
+        ("select", json!({ "text": label })),
+        ("tap", json!({ "text": label })),
+        ("tap", json!({"x": x, "y": 50})),
+        ("text", json!({"text": "", "submit": true})),
+        ("shell", json!({"cmd": "input keyevent 23"})),
+    ] {
+        refused(tv.call(tool, args.clone()), "");
+        assert!(tv.sent().is_empty(), "{tool} {args} on {label}");
+    }
+}
+
+#[test]
+fn a_reset_dialog_is_refused_in_each_language() {
+    let mut tv = Tv::new("lang", SETTINGS);
+    let (b1, b2) = ("android:id/button1", "android:id/button2");
+    // The activity says it.
+    tv.set(
+        "fg",
+        "com.android.tv.settings/.device.storage.ResetActivity",
+    );
+    tv.set("ui.xml", &page(&[button("", "Alles weg", 0, true)]));
+    no_way_in(&mut tv, "Alles weg", 50);
+    // The resource id says it.
+    tv.set("fg", SETTINGS);
+    let rid = "com.android.tv.settings:id/master_clear_confirm";
+    tv.set("ui.xml", &page(&[button(rid, "Weiter", 0, true)]));
+    no_way_in(&mut tv, "Weiter", 50);
+    let title = button("com.android.tv.settings:id/reset_title", "?", 400, false);
+    tv.set("ui.xml", &page(&[title, button(b1, "Ja", 0, true)]));
+    no_way_in(&mut tv, "Ja", 50);
+    // Nothing says it, but the server cannot read this language: only the cancel button operates.
+    let ask = |f| page(&[button(b1, "Kylla", 0, f), button(b2, "Peruuta", 200, !f)]);
+    tv.set(
+        "locale",
+        "[persist.sys.locale]: [fi-FI]\n[ro.product.locale]: [en-US]",
+    );
+    tv.set("ui.xml", &ask(true));
+    no_way_in(&mut tv, "Kylla", 50);
+    tv.set("ui.xml", &ask(false));
+    tv.call("key", json!({"keys": "ok"})).unwrap();
+    tv.call("tap", json!({"text": "Peruuta"})).unwrap();
+    assert_eq!(tv.sent(), ["DPAD_CENTER", "input tap 250 50"]);
+    // The same dialog in English, with no word about a reset, operates.
+    tv.set("locale", "[persist.sys.locale]: [en-US]");
+    tv.set("ui.xml", &ask(true));
+    tv.call("key", json!({"keys": "ok"})).unwrap();
+    assert_eq!(tv.sent(), ["DPAD_CENTER"]);
+}
+
+#[test]
+fn vendor_and_system_apps_are_checked_like_settings() {
+    let mut tv = Tv::new("vendor", "com.vt.tv.commonui/.Menu");
+    tv.set("ui.xml", &Tv::screen(&["Info", "Factory reset"], 1));
+    no_way_in(&mut tv, "Factory reset", 250);
+    tv.set(
+        "fg",
+        "com.google.android.packageinstaller/com.android.packageinstaller.UninstallerActivity",
+    );
+    tv.set("ui.xml", &Tv::screen(&["App info", "OK"], 1));
+    no_way_in(&mut tv, "OK", 250);
+}
+
+#[test]
+fn a_long_press_of_power_is_refused() {
+    let mut tv = Tv::new("power", TUBE);
+    for k in ["KEYCODE_POWER", "26", "KEYCODE_TV_POWER"] {
+        refused(
+            tv.call("key", json!({"keys": k, "long": true, "force": true})),
+            "power menu",
+        );
+    }
+    assert!(tv.sent().is_empty());
+    tv.call("key", json!({"keys": "26"})).unwrap();
+}
+
+const PLAYER: &str = "org.example.testapp/.PlayerActivity";
+
+fn player_line(pid: u32, state: &str) -> String {
+    format!("  AudioPlaybackConfiguration piid:39 type:android.media.AudioTrack u/pid:10150/{pid} state:{state} attr:AudioAttributes: usage=USAGE_MEDIA content=CONTENT_TYPE_MOVIE flags=0x800 tags= bundle=null\n")
+}
+
+#[test]
+fn a_person_who_watches_testapp_is_not_disturbed() {
+    let mut tv = Tv::new("tvapp-plays", PLAYER);
+    tv.set("pid", "4321\n");
+    tv.set("audio", &player_line(4321, "started"));
+    let e = tv.call("key", json!({"keys": "ok"})).unwrap_err();
+    assert!(e.contains("TestApp plays"), "{e}");
+    assert!(tv.sent().is_empty());
+    // force sends it, without the test-run guard: the watch reports stay on.
+    tv.call("key", json!({"keys": "ok", "force": true}))
+        .unwrap();
+    assert_eq!(tv.sent(), ["DPAD_CENTER"]);
+}
+
+#[test]
+fn a_paused_testapp_player_takes_keys() {
+    let mut tv = Tv::new("tvapp-paused", PLAYER);
+    tv.set("pid", "4321\n");
+    // Another app that plays a sound does not count.
+    tv.set(
+        "audio",
+        &(player_line(4321, "paused") + &player_line(999, "started")),
+    );
+    tv.call("key", json!({"keys": "ok"})).unwrap();
+    assert_eq!(tv.sent(), ["DRY", "DPAD_CENTER"]);
+}
+
+#[test]
+fn a_testapp_player_that_the_server_cannot_read_counts_as_playing() {
+    let mut tv = Tv::new("tvapp-unknown", PLAYER);
+    refused(tv.call("key", json!({"keys": "ok"})), "TestApp plays");
+    tv.set("pid", "4321\n");
+    refused(tv.call("key", json!({"keys": "ok"})), "TestApp plays");
+    tv.set("audio", &player_line(999, "paused"));
+    refused(tv.call("key", json!({"keys": "ok"})), "TestApp plays");
+    assert!(tv.sent().is_empty());
+}
+
+#[test]
+fn testapp_playback_that_the_server_started_takes_keys() {
+    let mut tv = Tv::new("tvapp-own", TESTAPP);
+    tv.set("after/KEYCODE_DPAD_CENTER/fg", PLAYER);
+    tv.set("pid", "4321\n");
+    tv.set("audio", &player_line(4321, "started"));
+    tv.call("key", json!({"keys": "ok"})).unwrap();
+    tv.call("key", json!({"keys": "back"})).unwrap();
+    assert_eq!(tv.sent(), ["DRY", "DPAD_CENTER", "DRY", "BACK"]);
+}
