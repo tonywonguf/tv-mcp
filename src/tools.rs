@@ -31,7 +31,7 @@ pub fn definitions() -> Value {
          "inputSchema": {"type": "object", "properties": {
             "width": {"type": "integer", "description": "Width in px, 320-1920. Default 960."},
             "quality": {"type": "integer", "description": "JPEG quality 20-95. Default 60."},
-            "exact": {"type": "boolean", "description": "Lossless full-size capture (slow on Wi-Fi). Default false: fast 720p video frame."}}}},
+            "exact": {"type": "boolean", "description": "Lossless capture on the TV (slow on Wi-Fi). The answer is still a JPEG of `width`. Default false: fast 720p video frame."}}}},
         {"name": "ui", "description": "UI elements of the screen, one line each: [index] \"label\" #resource-id Class @x,y flags. Flags: F focused, f focusable, c clickable, s selected, * inside the focused element.",
          "inputSchema": {"type": "object", "properties": {
             "filter": {"type": "string", "description": "Only lines that contain this text."},

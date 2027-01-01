@@ -2,6 +2,7 @@
 name = "tv-mcp"
 version = "0.3.0"
 edition = "2021"
+rust-version = "1.88"
 description = "MCP server that controls an Android TV over adb, with a safety policy"
 license = "MIT"
 
