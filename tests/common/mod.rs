@@ -55,13 +55,18 @@ impl Tv {
         }
         x + "</hierarchy>"
     }
+    /// Send one line to the server and read one line.
+    pub fn line(&mut self, line: &[u8]) -> Value {
+        let to = self.server.stdin.as_mut().unwrap();
+        to.write_all(&[line, b"\n"].concat()).unwrap();
+        let mut line = String::new();
+        self.out.read_line(&mut line).unwrap();
+        serde_json::from_str(&line).unwrap()
+    }
     /// One tool call. Ok or Err with the text of the answer.
     pub fn call(&mut self, tool: &str, args: Value) -> Result<String, String> {
         let m = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": tool, "arguments": args}});
-        writeln!(self.server.stdin.as_mut().unwrap(), "{m}").unwrap();
-        let mut line = String::new();
-        self.out.read_line(&mut line).unwrap();
-        let r: Value = serde_json::from_str(&line).unwrap();
+        let r = self.line(m.to_string().as_bytes());
         let t = r["result"]["content"][0]["text"]
             .as_str()
             .unwrap()
