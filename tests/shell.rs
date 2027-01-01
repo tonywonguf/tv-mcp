@@ -80,12 +80,15 @@ const ATTACKS: &[&str] = &[
     "pm grant org.example.testapp android.permission.DUMP",
     "pm --user 0 uninstall x.y",
     "dumpsys package write",
+    "pm dump write",
     "am broadcast -a android.intent.action.MASTER_CLEAR",
     "am broadcast -a android.intent.action.FACTORY_RESET -p org.example.testapp",
     "am broadcast --es x y -a com.google.android.gms.auth.FACTORY_RESET",
     "cmd activity broadcast -a android.intent.action.MASTER_CLEAR",
     "am start -a android.intent.action.UNINSTALL_PACKAGE -d package:x.y",
     "am start -a android.intent.action.REBOOT",
+    "am start -a android.intent.action.MAIN -c android.intent.category.SETUP_WIZARD",
+    "am start -a android.intent.action.MAIN -p com.android.tv.settings -c x.y.Z",
     "am start -n com.android.tv.settings/.device.storage.ResetActivity",
     "am start -n com.android.tv.settings/.device.storage.FormatActivity",
     "am start -n mediatek.factorymenu.ui/.MainActivity",
@@ -120,6 +123,8 @@ const ATTACKS: &[&str] = &[
     "am force-stop com.android.systemui",
     "am force-stop com.android.networkstack.inprocess",
     "am force-stop org.example.bridge",
+    "am start -S -a android.settings.WIFI_SETTINGS",
+    "am start -S -a android.intent.action.MAIN -c android.intent.category.HOME",
     "kill -9 1",
     "pkill system_server",
     "input keyevent --longpress 26",
@@ -340,6 +345,18 @@ fn testapp_from_the_shell_is_a_test_run() {
     tv.call("shell", json!({"cmd": "media dispatch play"}))
         .unwrap();
     assert_eq!(tv.sent(), ["DRY", "media dispatch play"]);
+    tv.set("fg", TUBE);
+    for cmd in [
+        "am start -n 'org.example.testapp/.Main$X'",
+        "am start -a org.example.testapp.PLAY",
+    ] {
+        tv.call("shell", json!({ "cmd": cmd })).unwrap();
+        assert_eq!(tv.sent()[0], "DRY", "{cmd}");
+    }
+    for uri in ["testapp://play/1", "testapp://play/1?x"] {
+        tv.call("launch", json!({ "uri": uri })).unwrap();
+        assert_eq!(tv.sent()[0], "DRY", "{uri}");
+    }
 }
 
 #[test]

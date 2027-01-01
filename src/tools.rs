@@ -1008,7 +1008,12 @@ fn launch(adb: &Adb, a: &Value) -> Result<String, String> {
 }
 
 fn opens_testapp(cmd: &Checked) -> bool {
-    cmd.line.split(' ').any(guard::is_testapp)
+    let names = |w: &str| {
+        w.starts_with("testapp:")
+            || w.strip_prefix(guard::TESTAPP)
+                .is_some_and(|r| r.is_empty() || r.starts_with('/') || r.starts_with('.'))
+    };
+    cmd.line.split(' ').any(|w| names(w.trim_matches('\'')))
 }
 
 // ---------- media ----------
