@@ -1,6 +1,7 @@
 #!/bin/sh
 # A fake adb for the tests. It reads the TV from files in $FAKE_TV and logs what the server sends.
 #   fg         the component on top            sessions  the answer of dumpsys media_session
+#   blind      dumpsys media_session fails: no first line
 #   rc         the exit code of a command that is not named below
 #   last       lastUserActivityTime (ms)       ui.xml    the UI dump
 #   dry        the answer of the test-run guard command (default: it is on)
@@ -14,7 +15,7 @@ cd "$FAKE_TV" || exit 1
 cmd=$2
 case "$cmd" in
   "dumpsys activity"*) echo "    topResumedActivity=ActivityRecord{1a2b u0 $(cat fg) t12}" ;;
-  "dumpsys media_session"*) cat sessions ;;
+  "dumpsys media_session"*) [ -f blind ] || echo "MEDIA SESSION SERVICE (dumpsys media_session)"; cat sessions ;;
   "pidof org.example.testapp") if [ -f pid ]; then cat pid; fi ;;
   "dumpsys audio"*) if [ -f audio ]; then cat audio; fi ;;
   "dumpsys power"*) echo "    lastUserActivityTime=$(cat last) (12 ms ago)" ;;

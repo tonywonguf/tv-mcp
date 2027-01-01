@@ -6,7 +6,10 @@ use crate::policy::{self, quote, Checked, Effect};
 use crate::ui;
 use base64::Engine;
 use serde_json::{json, Value};
-use std::time::Duration;
+use std::time::{Duration, Instant};
+
+/// In a longer call, look again if a person watches after this time.
+const RECHECK: Duration = Duration::from_secs(5);
 
 pub enum Content {
     Text(String),
@@ -143,18 +146,26 @@ fn check_nobody_watches(adb: &Adb, a: &Value) -> Result<Pass, String> {
         let m = sc.spawn(|| adb.shell("dumpsys media_session"));
         (f.join().unwrap(), m.join().unwrap(), last_input(adb))
     });
-    let sessions = parse_sessions(&sess?);
+    let sess = sess?;
+    let force = b(a, "force").unwrap_or(false);
+    if !sess.contains("MEDIA SESSION SERVICE") {
+        if force {
+            let who = Some("an app that the server cannot see");
+            return guard::allow(&fg, who, None, None, true);
+        }
+        return Err("REFUSED by tv-mcp policy: the server cannot read the media sessions, so it cannot see if a person watches. Nothing was sent. Send it again with force: true only when the user asked for this action.".into());
+    }
+    let sessions = parse_sessions(&sess);
     let playing = sessions.iter().find(|s| {
         matches!(
             s.state.as_str(),
-            "playing" | "buffering" | "fast-forwarding" | "rewinding"
+            "playing" | "buffering" | "fast-forwarding" | "rewinding" | "other"
         )
     });
     let mut playing = playing.map(|s| s.pkg.as_str());
     if playing.is_none() && guard::is_testapp_player(&fg) && testapp_plays(adb) {
         playing = Some("TestApp");
     }
-    let force = b(a, "force").unwrap_or(false);
     guard::allow(&fg, playing, last, own_input(), force)
 }
 
@@ -282,7 +293,9 @@ pub fn parse_sessions(d: &str) -> Vec<Session> {
                 last.active = x == "true";
             } else if t.starts_with("state=PlaybackState") {
                 let n = grab(t, "{state=").unwrap_or_default();
-                last.state = match n.as_str() {
+                // Android 14 writes the name too: `PLAYING(3)`.
+                let n = n.rsplit('(').next().unwrap_or("").trim_end_matches(')');
+                last.state = match n {
                     "0" => "none",
                     "1" => "stopped",
                     "2" => "paused",
@@ -614,7 +627,8 @@ fn key(adb: &Adb, a: &Value) -> Result<String, String> {
     if long && keys.len() != 1 {
         return Err("long press takes one key".into());
     }
-    let pass = check_nobody_watches(adb, a)?;
+    let mut pass = check_nobody_watches(adb, a)?;
+    let mut checked = Instant::now();
     let mut fg = before_input(adb, &pass)?;
     if long {
         if guard::activates(&keys[0]) {
@@ -633,17 +647,32 @@ fn key(adb: &Adb, a: &Value) -> Result<String, String> {
     let same =
         |x: &String, y: &String| delay == 0 && guard::keeps_screen(x) && guard::keeps_screen(y);
     let mut sent = 0;
+    let mut ours = true;
     let mut result = Ok(());
     for part in keys.chunk_by(same) {
         if sent > 0 {
             let opened = !guard::keeps_screen(&keys[sent - 1]);
             // A key such as OK can open another app. Wait for it, then look again. A slow app can
             // come later, so look again before each push too.
-            std::thread::sleep(Duration::from_millis(if opened {
-                delay.max(400)
-            } else {
-                delay
-            }));
+            let wait = Duration::from_millis(if opened { delay.max(400) } else { delay });
+            let again = checked.elapsed() + wait >= RECHECK;
+            if again {
+                stamp(adb, &pass);
+            }
+            std::thread::sleep(wait);
+            if again {
+                match check_nobody_watches(adb, a) {
+                    // The call stays forced: a person watched when it started.
+                    Ok(_) if pass.forced() => {}
+                    Ok(p) => pass = p,
+                    Err(e) => {
+                        ours = false;
+                        result = Err(e.replace("Nothing was sent", "The rest was not sent"));
+                        break;
+                    }
+                }
+                checked = Instant::now();
+            }
             if opened || guard::activates(&part[0]) {
                 match before_input(adb, &pass) {
                     Ok(f) => fg = f,
@@ -667,7 +696,7 @@ fn key(adb: &Adb, a: &Value) -> Result<String, String> {
         }
         sent += part.len();
     }
-    if sent > 0 {
+    if sent > 0 && ours {
         stamp(adb, &pass);
     }
     if let Err(e) = result {
@@ -783,12 +812,26 @@ fn select(adb: &Adb, a: &Value) -> Result<String, String> {
     let q = s(a, "text").ok_or("text is required")?;
     let click = b(a, "click").unwrap_or(true);
     let max = i(a, "max_steps").unwrap_or(12).clamp(1, 40);
-    let pass = check_nobody_watches(adb, a)?;
+    let mut pass = check_nobody_watches(adb, a)?;
+    let mut checked = Instant::now();
     before_input(adb, &pass)?;
     let mut path = vec![];
     let mut last_focus: Option<(i32, i32, i32, i32)> = None;
     let mut stuck = 0;
     for _ in 0..=max {
+        if checked.elapsed() >= RECHECK {
+            let p = check_nobody_watches(adb, a).map_err(|e| {
+                if path.is_empty() {
+                    e
+                } else {
+                    e.replace("Nothing was sent", "The rest was not sent")
+                }
+            })?;
+            if !pass.forced() {
+                pass = p;
+            }
+            checked = Instant::now();
+        }
         let nodes = dump(adb)?;
         let t = ui::find(&nodes, q).ok_or_else(|| format!("no element matches `{q}`"))?;
         let target = t.focus_owner.map(|o| &nodes[o]).unwrap_or(t);

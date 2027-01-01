@@ -234,6 +234,37 @@ fn a_tap_on_the_edge_of_two_rows_counts_for_the_lower_row() {
 }
 
 #[test]
+fn media_sessions_that_the_server_cannot_read_stop_an_action() {
+    let mut tv = Tv::new("blind", TUBE);
+    tv.set("blind", "");
+    refused(tv.call("key", json!({"keys": "down"})), "media sessions");
+    assert!(tv.sent().is_empty());
+    tv.call("key", json!({"keys": "down", "force": true}))
+        .unwrap();
+    assert_eq!(tv.sent(), ["DPAD_DOWN"]);
+}
+
+#[test]
+fn a_film_that_starts_during_a_long_call_stops_the_rest() {
+    let mut tv = Tv::new("long", TUBE);
+    let dir = tv.dir.clone();
+    let person = std::thread::spawn(move || {
+        while std::fs::read_to_string(dir.join("log")).unwrap().is_empty() {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(2000));
+        std::fs::write(dir.join("last"), "900000").unwrap();
+        std::fs::write(dir.join("sessions"), PLAYS).unwrap();
+    });
+    let keys = json!({"keys": "down*2", "delay_ms": 5000});
+    refused(tv.call("key", keys), "(1 of 2 keys were sent)");
+    person.join().unwrap();
+    assert_eq!(tv.sent(), ["DPAD_DOWN"]);
+    // The server did not take the input of the person for its own.
+    refused(tv.call("key", json!({"keys": "down"})), "plays");
+}
+
+#[test]
 fn a_settings_screen_that_opens_in_the_middle_is_checked() {
     let mut tv = Tv::new("middle", TUBE);
     tv.set("ui.xml", &Tv::screen(&["Erase everything"], 0));
@@ -324,6 +355,26 @@ fn nothing_goes_to_the_tv_while_a_person_watches() {
         .unwrap();
     assert_eq!(tv.sent(), ["VOLUME_UP"]);
     refused(tv.call("key", json!({"keys": "down"})), "plays");
+}
+
+#[test]
+fn each_form_of_the_playback_state_is_read() {
+    let mut tv = Tv::new("states", TUBE);
+    for (state, free) in [
+        ("PLAYING(3)", false),
+        ("BUFFERING(6)", false),
+        ("10", false),
+        ("?", false),
+        ("PAUSED(2)", true),
+        ("STOPPED(1)", true),
+    ] {
+        tv.set(
+            "sessions",
+            &PLAYS.replace("state=3", &format!("state={state}")),
+        );
+        let r = tv.call("key", json!({"keys": "down"}));
+        assert_eq!(r.is_ok(), free, "{state}: {r:?}");
+    }
 }
 
 #[test]
@@ -547,6 +598,23 @@ fn testapp_playback_that_the_server_started_takes_keys() {
     assert_eq!(tv.sent(), ["DRY", "DPAD_CENTER", "DRY", "BACK"]);
 }
 
+const PAUSED: &str = "package=org.smarttube.stable\n active=true\n state=PlaybackState {state=2, position=5000, speed=0.0}\n";
+
+#[test]
+fn a_forced_call_does_not_make_the_playback_ours() {
+    let mut tv = Tv::new("forcedlong", TUBE);
+    tv.set("sessions", PLAYS);
+    tv.set("after/KEYCODE_MEDIA_PAUSE/sessions", PAUSED);
+    tv.set("after/KEYCODE_MEDIA_PLAY/sessions", PLAYS);
+    tv.call(
+        "key",
+        json!({"keys": "pause left left play", "delay_ms": 2600, "force": true}),
+    )
+    .unwrap();
+    assert_eq!(tv.sent().len(), 4);
+    refused(tv.call("key", json!({"keys": "down"})), "plays");
+}
+
 // adb ends with code 255 and says nothing when the connection drops.
 #[test]
 fn an_action_that_adb_did_not_finish_is_an_error() {
@@ -579,4 +647,15 @@ fn a_box_with_a_cancel_button_in_it_is_not_a_cancel_button() {
     tv.set("ui.xml", &page(&[format!("<node focusable=\"true\" clickable=\"true\" focused=\"true\" bounds=\"[0,0][400,100]\">{buttons}</node>")]));
     refused(tv.call("key", json!({"keys": "ok"})), "");
     assert!(tv.sent().is_empty());
+}
+
+#[test]
+fn force_while_blind_is_a_forced_action() {
+    let mut tv = Tv::new("blindforce", TUBE);
+    tv.set("blind", "");
+    tv.call("key", json!({"keys": "down", "force": true}))
+        .unwrap();
+    std::fs::remove_file(tv.dir.join("blind")).unwrap();
+    tv.set("sessions", PLAYS);
+    refused(tv.call("key", json!({"keys": "down"})), "plays");
 }
