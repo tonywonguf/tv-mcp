@@ -24,7 +24,17 @@ fn input_to_testapp_turns_on_the_test_run_guard_first() {
     assert_eq!(tv.sent(), ["DRY"]);
     tv.call("text", json!({"text": "a b", "submit": true}))
         .unwrap();
-    assert_eq!(tv.sent(), ["DRY", "input text a%sb", "ENTER"]);
+    assert_eq!(
+        tv.sent(),
+        [
+            "DRY",
+            "input text a",
+            "DRY",
+            "input text %sb",
+            "DRY",
+            "ENTER"
+        ]
+    );
     tv.call("media", json!({"action": "vol_up"})).unwrap();
     assert_eq!(tv.sent(), ["DRY", "VOLUME_UP"]);
     tv.call("media", json!({"action": "next"})).unwrap();
@@ -147,6 +157,34 @@ fn a_walk_to_factory_reset_stops_before_ok() {
     tv.set("ui.xml", &Tv::screen(&["About", "Factory reset"], 0));
     tv.call("key", json!({"keys": "ok"})).unwrap();
     assert_eq!(tv.sent(), ["DPAD_CENTER"]);
+}
+
+#[test]
+fn a_percent_sign_is_typed_as_it_is() {
+    let mut tv = Tv::new("percent", TUBE);
+    for (text, sent) in [
+        ("50% off", vec!["input text 50%", "input text %soff"]),
+        ("a%sb", vec!["input text a%", "input text sb"]),
+    ] {
+        tv.call("text", json!({ "text": text })).unwrap();
+        assert_eq!(tv.sent(), sent);
+    }
+}
+
+#[test]
+fn the_screen_is_checked_before_each_space_and_enter() {
+    let mut tv = Tv::new("spaces", SETTINGS);
+    let reset = Tv::screen(&["About", "Factory reset"], 1);
+    tv.set("after/%s/ui.xml", &reset);
+    tv.set("after/abc/ui.xml", &reset);
+    for (args, sent) in [
+        (json!({"text": "   "}), "input text %s"),
+        (json!({"text": "abc", "submit": true}), "input text abc"),
+    ] {
+        tv.set("ui.xml", &Tv::screen(&["About", "Factory reset"], 0));
+        refused(tv.call("text", args), "Factory reset");
+        assert_eq!(tv.sent(), [sent]);
+    }
 }
 
 #[test]

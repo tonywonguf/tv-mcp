@@ -709,21 +709,42 @@ fn text(adb: &Adb, a: &Value) -> Result<String, String> {
             &format!("input keyevent {}", vec!["KEYCODE_DEL"; 60].join(" ")),
         )?;
     }
-    if !t.is_empty() {
-        // adb input text: %s is a space.
-        let arg = t.replace('%', "\\%").replace(' ', "%s");
-        act(adb, &pass, &format!("input text {}", quote(&arg)))?;
+    // One part for each space, because the screen can change after a space.
+    // `%s` is a space for `input text` and has no escape, so a `%s` in the text goes in two parts.
+    let parts = t.replace(' ', "\0 ").replace("%s", "%\0s");
+    let mut sent = 0;
+    let mut result = Ok(());
+    for part in parts.split('\0').filter(|p| !p.is_empty()) {
+        let arg = part.replace(' ', "%s");
+        result = before_space(adb, &pass, sent > 0 && part.starts_with(' '))
+            .and_then(|_| act(adb, &pass, &format!("input text {}", quote(&arg))).map(|_| ()));
+        if result.is_err() {
+            break;
+        }
+        sent += part.len();
     }
-    if submit {
-        act(adb, &pass, "input keyevent KEYCODE_ENTER")?;
+    if submit && result.is_ok() {
+        result = before_space(adb, &pass, sent > 0)
+            .and_then(|_| act(adb, &pass, "input keyevent KEYCODE_ENTER").map(|_| ()));
     }
-    stamp(adb, &pass);
-    log_action(&format!("text ({} chars)", t.chars().count()));
+    if sent > 0 || result.is_ok() {
+        stamp(adb, &pass);
+    }
+    log_action(&format!("text ({sent} chars)"));
+    result.map_err(|e| format!("{e} ({sent} of {} characters were sent)", t.len()))?;
     Ok(format!(
         "typed {} chars{}",
         t.chars().count(),
         if submit { " and Enter" } else { "" }
     ))
+}
+
+/// Before a space or Enter that is not the first input of the call.
+fn before_space(adb: &Adb, pass: &Pass, look: bool) -> Result<(), String> {
+    if look {
+        check_push(adb, &before_input(adb, pass)?)?;
+    }
+    Ok(())
 }
 
 fn tap(adb: &Adb, a: &Value) -> Result<String, String> {
