@@ -322,6 +322,16 @@ fn a_setting_change_does_not_make_the_input_of_a_person_ours() {
 }
 
 #[test]
+fn a_search_with_no_match_is_not_an_error() {
+    let mut tv = Tv::new("nomatch", TUBE);
+    tv.set("rc", "1");
+    let search = json!({"cmd": "ps -A | grep nosuch"});
+    assert_eq!(tv.call("shell", search).unwrap(), "(no output)");
+    let start = json!({"cmd": "am start -n org.smarttube.stable/.Main | grep Error"});
+    assert_eq!(tv.call("shell", start).unwrap(), "(no output)");
+}
+
+#[test]
 fn testapp_from_the_shell_is_a_test_run() {
     let mut tv = Tv::new("shelldry", TUBE);
     tv.call("shell", json!({ "cmd": APP })).unwrap();
@@ -330,6 +340,19 @@ fn testapp_from_the_shell_is_a_test_run() {
     tv.call("shell", json!({"cmd": "media dispatch play"}))
         .unwrap();
     assert_eq!(tv.sent(), ["DRY", "media dispatch play"]);
+}
+
+#[test]
+fn a_launch_that_android_refuses_is_an_error() {
+    let mut tv = Tv::new("nolaunch", TUBE);
+    let why = "Error: Activity not started, unable to resolve Intent";
+    tv.set("err", why);
+    let e = tv.call("launch", json!({"uri": "plex://x"})).unwrap_err();
+    assert!(e.contains(why), "{e}");
+    let t = tv.call("shell", json!({"cmd": "cat /sdcard/a /b"}));
+    assert!(t.unwrap().contains(why));
+    tv.set("err", "Warning: Activity not started, its current task");
+    tv.call("launch", json!({"uri": "plex://Error"})).unwrap();
 }
 
 #[test]

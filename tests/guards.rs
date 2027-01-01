@@ -348,6 +348,16 @@ fn vendor_and_system_apps_are_checked_like_settings() {
 }
 
 #[test]
+fn an_action_that_was_done_is_not_an_error_when_observe_fails() {
+    let mut tv = Tv::new("observe", TUBE);
+    for o in ["ui", "x"] {
+        let r = tv.call("key", json!({"keys": "ok", "observe": o}));
+        assert_eq!(r.unwrap(), "pressed DPAD_CENTER");
+        assert_eq!(tv.sent(), ["DPAD_CENTER"]);
+    }
+}
+
+#[test]
 fn a_long_press_of_power_is_refused() {
     let mut tv = Tv::new("power", TUBE);
     for k in ["KEYCODE_POWER", "26", "KEYCODE_TV_POWER"] {
@@ -413,4 +423,21 @@ fn testapp_playback_that_the_server_started_takes_keys() {
     tv.call("key", json!({"keys": "ok"})).unwrap();
     tv.call("key", json!({"keys": "back"})).unwrap();
     assert_eq!(tv.sent(), ["DRY", "DPAD_CENTER", "DRY", "BACK"]);
+}
+
+// adb ends with code 255 and says nothing when the connection drops.
+#[test]
+fn an_action_that_adb_did_not_finish_is_an_error() {
+    let mut tv = Tv::new("dropped", TUBE);
+    tv.set("rc", "255");
+    let r = tv.call("key", json!({"keys": "ok"}));
+    assert!(r.is_err(), "{r:?}");
+}
+
+#[test]
+fn an_action_that_fails_without_a_text_is_an_error() {
+    let mut tv = Tv::new("silent", TUBE);
+    tv.set("rc", "1");
+    let r = tv.call("key", json!({"keys": "ok"}));
+    assert!(r.is_err(), "{r:?}");
 }

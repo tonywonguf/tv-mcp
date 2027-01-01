@@ -223,20 +223,24 @@ fn on_screen<'a>(adb: &Adb, component: &'a str, nodes: &'a [ui::Node]) -> guard:
 }
 
 fn with_observe(adb: &Adb, a: &Value, r: Result<String, String>) -> ToolResult {
-    let t = r?;
-    let mut out = vec![Content::Text(t)];
-    match s(a, "observe").unwrap_or("none") {
-        "none" => {}
-        o => {
-            std::thread::sleep(Duration::from_millis(700));
-            match o {
-                "state" => out.push(Content::Text(state(adb)?)),
-                "ui" => out.extend(ui_tool(adb, None, false, 80)?),
-                "screen" => out.extend(screen(adb, 960, 60, false)?),
-                x => return Err(format!("unknown observe value {x}")),
-            }
-        }
+    let mut out = vec![Content::Text(r?)];
+    let o = s(a, "observe").unwrap_or("none");
+    if o == "none" {
+        return Ok(out);
     }
+    std::thread::sleep(Duration::from_millis(700));
+    let seen = match o {
+        "state" => state(adb).map(|t| vec![Content::Text(t)]),
+        "ui" => ui_tool(adb, None, false, 80),
+        "screen" => screen(adb, 960, 60, false),
+        x => Err(format!("unknown observe value {x}")),
+    };
+    // An error here would say that the action failed, and the agent would do it again.
+    out.extend(seen.unwrap_or_else(|e| {
+        vec![Content::Text(format!(
+            "The action was done, but observe failed: {e}"
+        ))]
+    }));
     Ok(out)
 }
 
@@ -995,7 +999,8 @@ fn launch(adb: &Adb, a: &Value) -> Result<String, String> {
     }
     let o = adb.act(&pass, &cmd)?;
     stamp(adb, &pass);
-    if o.contains("Error") || o.contains("does not exist") {
+    let failed = |l: &str| l.starts_with("Error") || l.starts_with("Exception");
+    if o.lines().any(failed) {
         return Err(format!("launch failed: {}", o.trim()));
     }
     log_action(&format!("launch {desc}"));
