@@ -23,6 +23,7 @@ case "$cmd" in
   "cmd package query-activities"*) echo "org.example.testapp/.MainActivity"; echo "org.smarttube.stable/.Main"; echo "org.other.app/.Main"; echo "com.vt.tv.usbota/.Main" ;;
   *"setprop debug.testapp.dryuntil"*) echo "DRY" >> log; if [ -f dry ]; then cat dry; else echo 1900; echo 1000; fi ;;
   "getprop | grep -F"*) if [ -f locale ]; then cat locale; else echo "[persist.sys.locale]: [en-US]"; fi ;;
+  "settings get system font_scale") echo null ;;
   "uiautomator dump"*) [ -f ui.xml ] && cat ui.xml || echo "ERROR: could not get idle state." ;;
   *)
     echo "$cmd" >> log

@@ -327,6 +327,27 @@ fn a_setting_change_does_not_make_the_input_of_a_person_ours() {
 }
 
 #[test]
+fn the_undo_of_a_new_setting_is_a_delete() {
+    let mut tv = Tv::new("undo", TUBE);
+    let put = json!({"op": "put", "ns": "system", "key": "font_scale", "value": "1.1"});
+    let t = tv.call("settings", put).unwrap();
+    assert!(
+        t.ends_with("Undo: settings delete system font_scale"),
+        "{t}"
+    );
+}
+
+#[test]
+fn the_undo_of_an_empty_setting_has_a_value() {
+    let mut tv = Tv::new("undoempty", TUBE);
+    let put = json!({"op": "put", "ns": "secure", "key": "sleep_timeout", "value": "600000"});
+    let t = tv.call("settings", put).unwrap();
+    let undo = t.split("Undo: ").nth(1).unwrap();
+    assert_eq!(undo, "settings put secure sleep_timeout ''");
+    tv.call("shell", json!({ "cmd": undo })).unwrap();
+}
+
+#[test]
 fn a_search_with_no_match_is_not_an_error() {
     let mut tv = Tv::new("nomatch", TUBE);
     tv.set("rc", "1");

@@ -1140,6 +1140,12 @@ fn settings(adb: &Adb, a: &Value) -> Result<String, String> {
                 .shell(&format!("settings get {ns} {k}"))?
                 .trim()
                 .to_string();
+            // Android shows a setting that is not there as `null`.
+            let undo = if old == "null" {
+                format!("settings delete {ns} {k}")
+            } else {
+                format!("settings put {ns} {k} {}", quote(&old))
+            };
             if op == "put" {
                 let v = a
                     .get("value")
@@ -1156,15 +1162,11 @@ fn settings(adb: &Adb, a: &Value) -> Result<String, String> {
                     .trim()
                     .to_string();
                 log_action(&format!("settings put {ns} {k} {old:?} -> {new:?}"));
-                Ok(format!(
-                    "{ns}/{k}: {old} -> {new}. Undo: settings put {ns} {k} {old}"
-                ))
+                Ok(format!("{ns}/{k}: {old} -> {new}. Undo: {undo}"))
             } else {
                 act(adb, &pass, &format!("settings delete {ns} {k}"))?;
                 log_action(&format!("settings delete {ns} {k} (was {old:?})"));
-                Ok(format!(
-                    "{ns}/{k} deleted (was {old}). Undo: settings put {ns} {k} {old}"
-                ))
+                Ok(format!("{ns}/{k} deleted (was {old}). Undo: {undo}"))
             }
         }
         x => Err(format!("unknown op {x}")),
