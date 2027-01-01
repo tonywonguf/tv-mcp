@@ -980,7 +980,7 @@ pub fn is_system(pkg: &str) -> bool {
     !known_app(pkg)
         && is(
             &R,
-            r"(?i)^(android$|com\.(google\.)?android\.(tv|settings|systemui|packageinstaller|permissioncontroller|tungsten|managedprovisioning|dynsystem)\b|com\.android\.|(com\.)?mediatek\.|com\.(vt|at|cltv|vidaa|hisense|factory)\.|net\.vidaatv\.)|setting|setup|factory|engineer",
+            r"(?i)^(android$|com\.(google\.)?android\.(tv|settings|systemui|packageinstaller|permissioncontroller|tungsten|managedprovisioning|dynsystem|gms|gsf)\b|com\.android\.|(com\.)?mediatek\.|com\.(vt|at|cltv|vidaa|hisense|factory)\.|net\.vidaatv\.)|setting|setup|factory|engineer",
             pkg,
         )
 }
@@ -1745,6 +1745,8 @@ mod tests {
             "com.android.tv.settings",
             "com.android.systemui",
             "com.google.android.packageinstaller",
+            "com.google.android.gms",
+            "com.google.android.gsf",
             "com.mediatek.wwtv.tvcenter",
             "mediatek.factorymenu.ui",
             "com.vt.tv.commonui",

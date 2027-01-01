@@ -637,13 +637,14 @@ fn key(adb: &Adb, a: &Value) -> Result<String, String> {
     for part in keys.chunk_by(same) {
         if sent > 0 {
             let opened = !guard::keeps_screen(&keys[sent - 1]);
-            // A key such as OK can open another app. Wait for it, then look again.
+            // A key such as OK can open another app. Wait for it, then look again. A slow app can
+            // come later, so look again before each push too.
             std::thread::sleep(Duration::from_millis(if opened {
                 delay.max(400)
             } else {
                 delay
             }));
-            if opened {
+            if opened || guard::activates(&part[0]) {
                 match before_input(adb, &pass) {
                     Ok(f) => fg = f,
                     Err(e) => {
@@ -762,7 +763,7 @@ fn select(adb: &Adb, a: &Value) -> Result<String, String> {
     let click = b(a, "click").unwrap_or(true);
     let max = i(a, "max_steps").unwrap_or(12).clamp(1, 40);
     let pass = check_nobody_watches(adb, a)?;
-    let fg = before_input(adb, &pass)?;
+    before_input(adb, &pass)?;
     let mut path = vec![];
     let mut last_focus: Option<(i32, i32, i32, i32)> = None;
     let mut stuck = 0;
@@ -776,9 +777,7 @@ fn select(adb: &Adb, a: &Value) -> Result<String, String> {
         };
         if target.focused || f.contains(target.center()) || target.contains(f.center()) {
             if click {
-                if guard::needs_screen_check(&fg) {
-                    on_screen(adb, &fg, &nodes).check_focus()?;
-                }
+                check_push(adb, &foreground(adb))?;
                 act(adb, &pass, "input keyevent KEYCODE_DPAD_CENTER")?;
                 stamp(adb, &pass);
             }

@@ -150,6 +150,52 @@ fn a_walk_to_factory_reset_stops_before_ok() {
 }
 
 #[test]
+fn buttons_that_forget_or_remove_are_refused() {
+    let mut tv = Tv::new("forget", SETTINGS);
+    for label in [
+        "Forget",
+        "Forget network",
+        "Remove account",
+        "Remove this account",
+        "Remove work profile",
+        "Deinstallieren",
+        "Désinstaller",
+        "Desinstalar",
+        "Disinstalla",
+        "アンインストール",
+    ] {
+        tv.set("ui.xml", &Tv::screen(&[label], 0));
+        no_way_in(&mut tv, label, 50);
+    }
+    tv.set("ui.xml", &Tv::screen(&["Remove account", "OK"], 1));
+    refused(tv.call("key", json!({"keys": "ok"})), "confirm");
+    assert!(tv.sent().is_empty());
+}
+
+#[test]
+fn a_tap_on_the_edge_of_two_rows_counts_for_the_lower_row() {
+    let mut tv = Tv::new("edge", SETTINGS);
+    let row = |text: &str, y: i32| {
+        let label = format!(
+            "<node text=\"{text}\" bounds=\"[10,{}][390,{}]\"/>",
+            y + 10,
+            y + 90
+        );
+        format!(
+            "<node focusable=\"true\" clickable=\"true\" bounds=\"[0,{y}][400,{}]\">{label}</node>",
+            y + 100
+        )
+    };
+    tv.set(
+        "ui.xml",
+        &page(&[row("About", 0), row("Factory reset", 100)]),
+    );
+    refused(tv.call("tap", json!({"x": 5, "y": 100})), "Factory reset");
+    tv.call("tap", json!({"x": 5, "y": 99})).unwrap();
+    assert_eq!(tv.sent(), ["input tap 5 99"]);
+}
+
+#[test]
 fn a_settings_screen_that_opens_in_the_middle_is_checked() {
     let mut tv = Tv::new("middle", TUBE);
     tv.set("ui.xml", &Tv::screen(&["Erase everything"], 0));
@@ -168,6 +214,24 @@ fn a_settings_screen_that_opens_in_the_middle_is_checked() {
     tv.call("shell", json!({"cmd": "input keyevent 20 20 23"}))
         .unwrap();
     assert_eq!(tv.sent(), ["input keyevent 20 20 23"]);
+}
+
+#[test]
+fn a_settings_screen_that_opens_late_is_checked() {
+    let mut tv = Tv::new("late", TUBE);
+    let about = Tv::screen(&["About", "Factory reset"], 0);
+    let reset = Tv::screen(&["About", "Factory reset"], 1);
+    tv.set("after/KEYCODE_DPAD_RIGHT/fg", SETTINGS);
+    tv.set("after/KEYCODE_DPAD_RIGHT/ui.xml", &reset);
+    for (tool, args) in [
+        ("key", json!({"keys": "settings right ok"})),
+        ("select", json!({"text": "Factory reset"})),
+    ] {
+        tv.set("fg", TUBE);
+        tv.set("ui.xml", &about);
+        refused(tv.call(tool, args), "Factory reset");
+        assert!(!tv.sent().contains(&"DPAD_CENTER".to_string()), "{tool}");
+    }
 }
 
 #[test]
@@ -297,6 +361,21 @@ fn no_way_in(tv: &mut Tv, label: &str, x: i32) {
 }
 
 #[test]
+fn a_label_in_a_row_counts_for_each_point_of_the_row() {
+    let mut tv = Tv::new("row", SETTINGS);
+    let label = "<node text=\"Factory reset\" bounds=\"[0,0][200,100]\"/>";
+    for row in [
+        format!("<node clickable=\"true\" bounds=\"[0,0][400,100]\">{label}</node>"),
+        format!("<node focusable=\"true\" focused=\"true\" bounds=\"[0,0][400,100]\"><node focusable=\"true\" bounds=\"[0,0][200,100]\">{label}</node></node>"),
+    ] {
+        tv.set("ui.xml", &page(&[row]));
+        refused(tv.call("tap", json!({"x": 300, "y": 50})), "Factory reset");
+        refused(tv.call("key", json!({"keys": "ok"})), "");
+    }
+    assert!(tv.sent().is_empty());
+}
+
+#[test]
 fn a_reset_dialog_is_refused_in_each_language() {
     let mut tv = Tv::new("lang", SETTINGS);
     let (b1, b2) = ("android:id/button1", "android:id/button2");
@@ -339,12 +418,17 @@ fn vendor_and_system_apps_are_checked_like_settings() {
     let mut tv = Tv::new("vendor", "com.vt.tv.commonui/.Menu");
     tv.set("ui.xml", &Tv::screen(&["Info", "Factory reset"], 1));
     no_way_in(&mut tv, "Factory reset", 250);
+    tv.set("ui.xml", &Tv::screen(&["Clear cache", "Clear data"], 1));
+    no_way_in(&mut tv, "Clear data", 250);
     tv.set(
         "fg",
         "com.google.android.packageinstaller/com.android.packageinstaller.UninstallerActivity",
     );
     tv.set("ui.xml", &Tv::screen(&["App info", "OK"], 1));
     no_way_in(&mut tv, "OK", 250);
+    tv.set("fg", "com.android.vending/.Details");
+    tv.set("ui.xml", &Tv::screen(&["Open", "Uninstall"], 1));
+    no_way_in(&mut tv, "Uninstall", 250);
 }
 
 #[test]
@@ -440,4 +524,21 @@ fn an_action_that_fails_without_a_text_is_an_error() {
     tv.set("rc", "1");
     let r = tv.call("key", json!({"keys": "ok"}));
     assert!(r.is_err(), "{r:?}");
+}
+
+#[test]
+fn a_box_with_a_cancel_button_in_it_is_not_a_cancel_button() {
+    let mut tv = Tv::new(
+        "box",
+        "com.android.tv.settings/.device.storage.ResetActivity",
+    );
+    let buttons = button("android:id/button1", "Kylla", 0, false)
+        + &button("android:id/button2", "Peruuta", 200, false);
+    tv.set("ui.xml", &page(&[format!("<node focusable=\"true\" clickable=\"true\" focused=\"true\" bounds=\"[0,0][400,100]\">{buttons}</node>")]));
+    refused(tv.call("key", json!({"keys": "ok"})), "");
+    // The buttons cannot take the focus, so the box is their owner.
+    let buttons = buttons.replace("focusable=\"true\"", "focusable=\"false\"");
+    tv.set("ui.xml", &page(&[format!("<node focusable=\"true\" clickable=\"true\" focused=\"true\" bounds=\"[0,0][400,100]\">{buttons}</node>")]));
+    refused(tv.call("key", json!({"keys": "ok"})), "");
+    assert!(tv.sent().is_empty());
 }
