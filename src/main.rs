@@ -9,7 +9,10 @@ mod ui;
 use serde_json::{json, Value};
 use std::io::{BufRead, Write};
 
-const INSTRUCTIONS: &str = "Controls the living-room Android TV over adb. Start with `state` (cheap). Use `ui` to read the screen as text and `screen` only when you need pixels. Navigate with `key` (D-pad) or `select`; many apps also accept `tap`. Someone may be watching: do not pause or change playback unless the task asks for it. While something plays that you did not start, actions are refused; send `force: true` only when the user asked for this action. The server never pushes a reset or erase button. `shell` runs only commands from an allow list (mostly reads); a refusal names the reason, and another spelling does not help. Input to TestApp turns on its test-run guard for 15 minutes, so test plays do not change the watch state of the user.";
+const INSTRUCTIONS: &str = "Controls an Android TV over adb. Start with `state` (cheap). Use `ui` to read the screen as text and `screen` only when you need pixels. Navigate with `key` (D-pad) or `select`; many apps also accept `tap`. Someone may be watching: do not pause or change playback unless the task asks for it. While something plays that you did not start, actions are refused; send `force: true` only when the user asked for this action. The server never pushes a reset or erase button. `shell` runs only commands from an allow list (mostly reads); a refusal names the reason, and another spelling does not help. Input to TestApp turns on its test-run guard for 15 minutes, so test plays do not change the watch state of the user.";
+
+/// The protocol versions that this server knows, the newest last.
+const VERSIONS: &[&str] = &["2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25"];
 
 fn main() {
     let adb = match adb::Adb::from_env() {
@@ -48,15 +51,20 @@ fn main() {
     }
     let stdin = std::io::stdin();
     let mut out = std::io::stdout().lock();
-    for line in stdin.lock().lines() {
+    for line in stdin.lock().split(b'\n') {
         let Ok(line) = line else { break };
-        if line.trim().is_empty() {
+        if line.trim_ascii().is_empty() {
             continue;
         }
-        let msg: Value = match serde_json::from_str(&line) {
+        let msg = match serde_json::from_slice::<Value>(&line) {
+            Ok(v) if v.is_object() => Ok(v),
+            Ok(_) => Err((-32600, "send one JSON object in each line".to_string())),
+            Err(e) => Err((-32700, format!("parse error: {e}"))),
+        };
+        let msg = match msg {
             Ok(v) => v,
-            Err(e) => {
-                let r = json!({"jsonrpc": "2.0", "id": null, "error": {"code": -32700, "message": format!("parse error: {e}")}});
+            Err((code, message)) => {
+                let r = json!({"jsonrpc": "2.0", "id": null, "error": {"code": code, "message": message}});
                 let _ = writeln!(out, "{r}");
                 let _ = out.flush();
                 continue;
@@ -68,11 +76,10 @@ fn main() {
         let Some(id) = id else { continue }; // notification
         let result: Result<Value, (i64, String)> = match method {
             "initialize" => {
-                let ver = params
-                    .get("protocolVersion")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("2025-06-18")
-                    .to_string();
+                let ver = params.get("protocolVersion").and_then(|v| v.as_str());
+                let ver = ver
+                    .filter(|v| VERSIONS.contains(v))
+                    .or(VERSIONS.last().copied());
                 Ok(json!({
                     "protocolVersion": ver,
                     "capabilities": {"tools": {"listChanged": false}},

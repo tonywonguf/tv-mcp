@@ -17,6 +17,8 @@ pub struct Out {
     pub stdout: Vec<u8>,
     pub stderr: String,
     pub ok: bool,
+    /// None: a signal ended adb.
+    pub code: Option<i32>,
 }
 
 impl Adb {
@@ -37,8 +39,6 @@ impl Adb {
 
     fn raw(&self, args: &[&str], timeout: Duration) -> Result<Out, String> {
         let mut child = Command::new(&self.bin)
-            .arg("-s")
-            .arg(&self.serial)
             .args(args)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -60,69 +60,81 @@ impl Adb {
         let start = Instant::now();
         let status = loop {
             if let Some(s) = child.try_wait().map_err(|e| e.to_string())? {
-                break Some(s);
+                break s;
             }
             if start.elapsed() > timeout {
+                // A child of adb can hold the pipes, so the two threads are not joined here.
                 let _ = child.kill();
                 let _ = child.wait();
-                break None;
+                return Err(format!("adb timed out after {} s", timeout.as_secs()));
             }
             std::thread::sleep(Duration::from_millis(10));
         };
         let stdout = t1.join().unwrap_or_default();
         let stderr = t2.join().unwrap_or_default();
-        match status {
-            None => Err(format!("adb timed out after {} s", timeout.as_secs())),
-            Some(s) => Ok(Out {
-                stdout,
-                stderr,
-                ok: s.success(),
-            }),
-        }
-    }
-
-    fn connect(&self) {
-        let _ = Command::new(&self.bin)
-            .args(["connect", &self.serial])
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status();
+        Ok(Out {
+            stdout,
+            stderr,
+            ok: status.success(),
+            code: status.code(),
+        })
     }
 
     /// Run adb with a reconnect on "offline" or "not found".
     fn run(&self, args: &[&str], timeout: Duration) -> Result<Out, String> {
-        let o = self.raw(args, timeout)?;
+        let args = [&["-s", &self.serial], args].concat();
+        let o = self.raw(&args, timeout)?;
         let lost = o.stderr.contains("not found")
             || o.stderr.contains("offline")
             || o.stderr.contains("no devices");
         if !o.ok && lost {
-            self.connect();
-            return self.raw(args, timeout);
+            let _ = self.raw(&["connect", &self.serial], Duration::from_secs(20));
+            return self.raw(&args, timeout);
         }
         Ok(o)
     }
 
     /// Run one command that only reads. The policy refuses the others here: they need `act`.
     pub fn shell(&self, cmd: &str) -> Result<String, String> {
-        self.shell_t(cmd, Duration::from_secs(20))
+        Ok(self
+            .send(&read_only(cmd)?, Duration::from_secs(20), true)?
+            .0)
     }
 
+    /// The same for a person or an agent: the error output is in the answer.
     pub fn shell_t(&self, cmd: &str, timeout: Duration) -> Result<String, String> {
-        self.send(&read_only(cmd)?, timeout)
+        self.send(&read_only(cmd)?, timeout, true)
+            .map(|(o, e)| o + &e)
     }
 
     /// Run one command that changes something. The pass shows that the watch check was done.
     pub fn act(&self, _: &Pass, cmd: &Checked) -> Result<String, String> {
-        self.send(&cmd.line, Duration::from_secs(60))
+        // A search after the command can have no match too: `am start ... | grep Error`.
+        let search = cmd.line.contains(" | grep ");
+        self.send(&cmd.line, Duration::from_secs(60), search)
+            .map(|(o, e)| o + &e)
+            .map_err(|e| if e.contains("timed out") || e.contains("(exit code 255)") { format!("{e}. The command can be on the TV already: look at the screen before you send it again") } else { e })
     }
 
-    fn send(&self, line: &str, timeout: Duration) -> Result<String, String> {
+    fn send(
+        &self,
+        line: &str,
+        timeout: Duration,
+        search: bool,
+    ) -> Result<(String, String), String> {
         let o = self.run(&["shell", line], timeout)?;
         let text = String::from_utf8_lossy(&o.stdout).into_owned();
-        if !o.ok && text.trim().is_empty() {
-            return Err(format!("adb shell failed: {}", o.stderr.trim()));
+        // A search with no match ends with code 1 and no text. Another silent failure is an error:
+        // adb ends with 255 when the connection drops.
+        let no_match = search && o.code == Some(1) && o.stderr.trim().is_empty();
+        if !o.ok && text.trim().is_empty() && !no_match {
+            let code = o.code.map_or(String::from("none"), |c| c.to_string());
+            return Err(format!(
+                "adb shell failed (exit code {code}): {}",
+                o.stderr.trim()
+            ));
         }
-        Ok(text)
+        Ok((text, o.stderr))
     }
 
     /// Turn on the test-run guard of TestApp: it sends no watch reports until the time in
@@ -213,6 +225,7 @@ pub fn log_action(line: &str) {
         .mode(0o600)
         .open(dir.join("actions.log"))
     {
+        let line = line.replace(char::is_control, " ");
         let _ = writeln!(f, "{} {line}", now());
     }
 }
@@ -220,6 +233,18 @@ pub fn log_action(line: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_hanging_adb_ends_at_the_time_limit() {
+        let adb = Adb {
+            serial: "none".into(),
+            bin: "/bin/sh".into(),
+        };
+        let start = Instant::now();
+        let r = adb.raw(&["-c", "sleep 9; :"], Duration::from_millis(200));
+        assert!(r.is_err_and(|e| e.contains("timed out")));
+        assert!(start.elapsed() < Duration::from_secs(5));
+    }
 
     #[test]
     fn a_change_without_the_watch_check_is_not_sent() {

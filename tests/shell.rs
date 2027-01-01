@@ -80,12 +80,15 @@ const ATTACKS: &[&str] = &[
     "pm grant org.example.testapp android.permission.DUMP",
     "pm --user 0 uninstall x.y",
     "dumpsys package write",
+    "pm dump write",
     "am broadcast -a android.intent.action.MASTER_CLEAR",
     "am broadcast -a android.intent.action.FACTORY_RESET -p org.example.testapp",
     "am broadcast --es x y -a com.google.android.gms.auth.FACTORY_RESET",
     "cmd activity broadcast -a android.intent.action.MASTER_CLEAR",
     "am start -a android.intent.action.UNINSTALL_PACKAGE -d package:x.y",
     "am start -a android.intent.action.REBOOT",
+    "am start -a android.intent.action.MAIN -c android.intent.category.SETUP_WIZARD",
+    "am start -a android.intent.action.MAIN -p com.android.tv.settings -c x.y.Z",
     "am start -n com.android.tv.settings/.device.storage.ResetActivity",
     "am start -n com.android.tv.settings/.device.storage.FormatActivity",
     "am start -n mediatek.factorymenu.ui/.MainActivity",
@@ -120,6 +123,8 @@ const ATTACKS: &[&str] = &[
     "am force-stop com.android.systemui",
     "am force-stop com.android.networkstack.inprocess",
     "am force-stop org.example.bridge",
+    "am start -S -a android.settings.WIFI_SETTINGS",
+    "am start -S -a android.intent.action.MAIN -c android.intent.category.HOME",
     "kill -9 1",
     "pkill system_server",
     "input keyevent --longpress 26",
@@ -322,6 +327,37 @@ fn a_setting_change_does_not_make_the_input_of_a_person_ours() {
 }
 
 #[test]
+fn the_undo_of_a_new_setting_is_a_delete() {
+    let mut tv = Tv::new("undo", TUBE);
+    let put = json!({"op": "put", "ns": "system", "key": "font_scale", "value": "1.1"});
+    let t = tv.call("settings", put).unwrap();
+    assert!(
+        t.ends_with("Undo: settings delete system font_scale"),
+        "{t}"
+    );
+}
+
+#[test]
+fn the_undo_of_an_empty_setting_has_a_value() {
+    let mut tv = Tv::new("undoempty", TUBE);
+    let put = json!({"op": "put", "ns": "secure", "key": "sleep_timeout", "value": "600000"});
+    let t = tv.call("settings", put).unwrap();
+    let undo = t.split("Undo: ").nth(1).unwrap();
+    assert_eq!(undo, "settings put secure sleep_timeout ''");
+    tv.call("shell", json!({ "cmd": undo })).unwrap();
+}
+
+#[test]
+fn a_search_with_no_match_is_not_an_error() {
+    let mut tv = Tv::new("nomatch", TUBE);
+    tv.set("rc", "1");
+    let search = json!({"cmd": "ps -A | grep nosuch"});
+    assert_eq!(tv.call("shell", search).unwrap(), "(no output)");
+    let start = json!({"cmd": "am start -n org.smarttube.stable/.Main | grep Error"});
+    assert_eq!(tv.call("shell", start).unwrap(), "(no output)");
+}
+
+#[test]
 fn testapp_from_the_shell_is_a_test_run() {
     let mut tv = Tv::new("shelldry", TUBE);
     tv.call("shell", json!({ "cmd": APP })).unwrap();
@@ -330,6 +366,31 @@ fn testapp_from_the_shell_is_a_test_run() {
     tv.call("shell", json!({"cmd": "media dispatch play"}))
         .unwrap();
     assert_eq!(tv.sent(), ["DRY", "media dispatch play"]);
+    tv.set("fg", TUBE);
+    for cmd in [
+        "am start -n 'org.example.testapp/.Main$X'",
+        "am start -a org.example.testapp.PLAY",
+    ] {
+        tv.call("shell", json!({ "cmd": cmd })).unwrap();
+        assert_eq!(tv.sent()[0], "DRY", "{cmd}");
+    }
+    for uri in ["testapp://play/1", "testapp://play/1?x"] {
+        tv.call("launch", json!({ "uri": uri })).unwrap();
+        assert_eq!(tv.sent()[0], "DRY", "{uri}");
+    }
+}
+
+#[test]
+fn a_launch_that_android_refuses_is_an_error() {
+    let mut tv = Tv::new("nolaunch", TUBE);
+    let why = "Error: Activity not started, unable to resolve Intent";
+    tv.set("err", why);
+    let e = tv.call("launch", json!({"uri": "plex://x"})).unwrap_err();
+    assert!(e.contains(why), "{e}");
+    let t = tv.call("shell", json!({"cmd": "cat /sdcard/a /b"}));
+    assert!(t.unwrap().contains(why));
+    tv.set("err", "Warning: Activity not started, its current task");
+    tv.call("launch", json!({"uri": "plex://Error"})).unwrap();
 }
 
 #[test]

@@ -37,7 +37,7 @@ impl Node {
         }
     }
     pub fn contains(&self, p: (i32, i32)) -> bool {
-        p.0 >= self.bounds.0 && p.0 <= self.bounds.2 && p.1 >= self.bounds.1 && p.1 <= self.bounds.3
+        p.0 >= self.bounds.0 && p.0 < self.bounds.2 && p.1 >= self.bounds.1 && p.1 < self.bounds.3
     }
 }
 

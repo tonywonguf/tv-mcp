@@ -216,7 +216,12 @@ fn unix<'a>(prog: &str, args: &[&'a str], short: &str, long: &[&str]) -> Res<Arg
             if long.contains(&name) && value.is_none() {
                 out.opts.push((name.into(), None));
             } else if long.iter().any(|l| l.strip_suffix('=') == Some(name)) {
-                let v = value.map_or_else(|| next(name), Ok)?;
+                // toybox reads the value of `--color` only after `=`.
+                let v = match value {
+                    None if name == "--color" => return Err(no(a)),
+                    None => next(name)?,
+                    Some(v) => v,
+                };
                 out.opts.push((name.into(), Some(v)));
             } else {
                 return Err(no(a));
@@ -320,7 +325,10 @@ fn file(p: &str) -> Res {
     if parts.clone().any(|x| x == "..") {
         return Err(format!("`..` in the path `{p}` is refused"));
     }
-    if parts.next() == Some("dev") {
+    let top = parts.next();
+    // In /proc, `root` and `cwd` are links to `/`.
+    let link = top == Some("proc") && parts.any(|x| x == "root" || x == "cwd");
+    if top == Some("dev") || link {
         return Err(format!("the device `{p}` is refused"));
     }
     Ok(())
@@ -675,7 +683,9 @@ fn pm(args: &[&str]) -> Res {
     if verb == "list" && !a.pos.first().is_some_and(|w| what.contains(w)) {
         return Err(format!("`pm list` can show: {}", what.join(", ")));
     }
-    let bad = a.pos.iter().find(|p| !plain(p)).copied();
+    // `pm dump write` is `dumpsys package write`.
+    let app = |p: &str| verb != "dump" || p.contains('.');
+    let bad = a.pos.iter().find(|p| !plain(p) || !app(p)).copied();
     nothing_more(&format!("pm {verb}"), bad.as_slice())
 }
 
@@ -820,7 +830,7 @@ fn input(args: &[&str]) -> Res<Effect> {
     let ok = match args {
         ["keyevent", "--longpress", k] => key(k),
         ["keyevent", keys @ ..] => !keys.is_empty() && keys.iter().all(key),
-        ["text", t] => !t.starts_with('-'),
+        ["text", _] => true,
         ["tap", p @ ..] => p.len() == 2 && point(p),
         ["swipe", p @ ..] => (4..=5).contains(&p.len()) && point(p),
         _ => false,
@@ -853,7 +863,6 @@ const WRITABLE: &[(&str, &[&str])] = &[
     (
         "secure",
         &[
-            "attentive_timeout",
             "screensaver_activate_on_dock",
             "screensaver_activate_on_sleep",
             "screensaver_components",
@@ -971,7 +980,7 @@ pub fn is_system(pkg: &str) -> bool {
     !known_app(pkg)
         && is(
             &R,
-            r"(?i)^(android$|com\.(google\.)?android\.(tv|settings|systemui|packageinstaller|permissioncontroller|tungsten|managedprovisioning|dynsystem)\b|com\.android\.|(com\.)?mediatek\.|com\.(vt|at|cltv|vidaa|hisense|factory)\.|net\.vidaatv\.)|setting|setup|factory|engineer",
+            r"(?i)^(android$|com\.(google\.)?android\.(tv|settings|systemui|packageinstaller|permissioncontroller|tungsten|managedprovisioning|dynsystem|gms|gsf)\b|com\.android\.|(com\.)?mediatek\.|com\.(vt|at|cltv|vidaa|hisense|factory)\.|net\.vidaatv\.)|setting|setup|factory|engineer",
             pkg,
         )
 }
@@ -1030,6 +1039,14 @@ const INTENT_FLAGS: &[&str] = &[
     "--activity-single-top",
 ];
 const INTENT_VALUES: &[&str] = &["-a", "-n", "-p", "-d", "-t", "-c", "-f", "--user"];
+/// Categories that can go to an app that the sender does not name.
+const CATEGORIES: &[&str] = &[
+    "android.intent.category.BROWSABLE",
+    "android.intent.category.DEFAULT",
+    "android.intent.category.HOME",
+    "android.intent.category.LAUNCHER",
+    "android.intent.category.LEANBACK_LAUNCHER",
+];
 const EXTRAS: &[&str] = &["-e", "--es", "--ei", "--el", "--ez", "--ef"];
 
 /// Check the arguments of `am start` or, with `own_only`, of a broadcast or a service start.
@@ -1102,6 +1119,11 @@ fn intent(args: &[&str], own_only: bool, launcher: Option<&[String]>) -> Res {
             ));
         }
     }
+    if targets.is_empty() && a.has("-S") {
+        return Err(
+            "`-S` needs an app name: without it Android stops the app that it finds".into(),
+        );
+    }
     if own_only && targets.is_empty() {
         return Err(
             "a broadcast or a service start needs `-n` or `-p` with a `org.example.*` app".into(),
@@ -1110,6 +1132,14 @@ fn intent(args: &[&str], own_only: bool, launcher: Option<&[String]>) -> Res {
     if let Some(x) = a.get("-a") {
         action(x)?;
         settings |= x.starts_with("android.settings.");
+    }
+    let other =
+        |(k, v): &&(String, Option<&str>)| k == "-c" && v.is_some_and(|v| !CATEGORIES.contains(&v));
+    if let (true, Some((_, Some(c)))) = (targets.is_empty() || settings, a.opts.iter().find(other))
+    {
+        return Err(format!(
+            "the category `{c}` is refused here: it can open a setup or system screen"
+        ));
     }
     if let Some(d) = a.get("-d") {
         let scheme = d.split_once(':').map_or("", |(s, _)| s).to_lowercase();
@@ -1274,6 +1304,7 @@ mod tests {
         ]);
         refused("ls | grep x /proc/version", "after a pipe");
         refused("ls | grep -e x y", "after a pipe");
+        refused("ls | grep --color x /sdcard/a", "`--color`");
         refused("ls | grep", "needs a pattern");
         refused("ls | grep -r x", "`-r`");
         refused("ls | tail -f", "`-f`");
@@ -1286,7 +1317,7 @@ mod tests {
     #[test]
     fn programs_that_read() {
         reads(&[
-            "cat /proc/version /sdcard/a",
+            "cat /proc/version /sdcard/a /proc/net/dev",
             "head -3 /proc/meminfo",
             "grep -i mem /proc/meminfo",
             "grep -r -e x /sdcard",
@@ -1320,8 +1351,11 @@ mod tests {
         refused("cat dev/input/event0", "device");
         refused("cat .//dev/input/event0", "device");
         refused("cat /proc/../dev/x", "`..`");
+        refused("head -c 24 /proc/self/root/dev/input/event0", "device");
+        refused("cat /proc/self/cwd/dev/input/event0", "device");
         refused("grep x", "needs a file");
         refused("grep x /dev/kmsg", "device");
+        refused("grep --color x /dev/kmsg /sdcard/a", "`--color`");
         refused("date 0101", "date +FORMAT");
         refused("date +%s 0101", "date +FORMAT");
         refused("device_config put a b", "device_config put");
@@ -1495,6 +1529,7 @@ mod tests {
         );
         assert_eq!(i("input keyevent --longpress 4"), "keyevent --longpress 4");
         assert_eq!(i("input text a%sb"), "text a%sb");
+        assert_eq!(i("input text -5"), "text -5");
         assert_eq!(i("input tap 5 5"), "tap 5 5");
         assert_eq!(i("input swipe 1 2 3 4"), "swipe 1 2 3 4");
         assert_eq!(i("input swipe 1 2 3 4 500"), "swipe 1 2 3 4 500");
@@ -1507,7 +1542,6 @@ mod tests {
             "input keyevent 4 -d",
             "input text",
             "input text a b",
-            "input text -d",
             "input tap 5",
             "input tap 5 -5",
             "input tap 5 x",
@@ -1711,6 +1745,8 @@ mod tests {
             "com.android.tv.settings",
             "com.android.systemui",
             "com.google.android.packageinstaller",
+            "com.google.android.gms",
+            "com.google.android.gsf",
             "com.mediatek.wwtv.tvcenter",
             "mediatek.factorymenu.ui",
             "com.vt.tv.commonui",

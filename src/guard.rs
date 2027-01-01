@@ -28,10 +28,11 @@ pub fn is_testapp(component: &str) -> bool {
     package(component) == TESTAPP
 }
 
-/// An app of the system or of the maker of the TV (Settings is one), or an app that the server
-/// could not read. Then the screen decides.
+/// An app of the system or of the maker of the TV (Settings is one), the Play Store (it can
+/// uninstall), or an app that the server could not read. Then the screen decides.
 pub fn needs_screen_check(component: &str) -> bool {
-    policy::is_system(package(component)) || !component.contains('/')
+    let pkg = package(component);
+    policy::is_system(pkg) || pkg == "com.android.vending" || !component.contains('/')
 }
 
 /// The long press of a power key opens the power menu. On some TVs it restarts the TV.
@@ -123,11 +124,12 @@ pub fn activates(key: &str) -> bool {
         )
 }
 
-/// A label that starts a reset, an erase or an uninstall. The words in other languages are a
-/// second line: `Screen` also reads the activity, the resource ids and the language of the TV.
+/// A label that starts a reset, an erase or an uninstall, or removes an account. The words in
+/// other languages are a second line: `Screen` also reads the activity, the resource ids and the
+/// language of the TV.
 fn erases(label: &str) -> bool {
     static R: OnceLock<Regex> = OnceLock::new();
-    re(&R, r"(?i)(\breset\b|\berase\b|\bwipe\b|\buninstall\b|\bfactory (data|default|setting|mode|menu)|^\s*factory\s*$|\b(clear|delete|remove) (all|every)|restore (to )?(the )?(default|factory|original)|\bformat (as|usb|storage|drive|device|sd)\b|^\s*format\s*$|werkseinstellung|zur(ü|ue)cksetzen|restablecer|de f[aá]brica|r[ée]initialis|d'usine|redefinir|ripristin|fabrieksinst|сброс|出厂|出廠|重置|初期化|リセット|초기화)")
+    re(&R, r"(?i)(\breset\b|\berase\b|\bwipe\b|\buninstall\b|\bfactory (data|default|setting|mode|menu)|^\s*factory\s*$|\b(clear|delete|remove) (all|every)|\b(clear|delete) (app )?(data|storage)\b|\bforget\b|\bremove (the |this )?account\b|\bremove work profile\b|\bdelete restricted profile\b|restore (to )?(the )?(default|factory|original)|\bformat (as|usb|storage|drive|device|sd)\b|^\s*format\s*$|werkseinstellung|zur(ü|ue)cksetzen|restablecer|de f[aá]brica|r[ée]initialis|d'usine|redefinir|ripristin|fabrieksinst|сброс|出厂|出廠|重置|初期化|リセット|초기화|deinstall|d[ée]sinstall|desinstal|disinstall|odinstal|avinstall|verwijderen|удалить|卸载|解除安裝|アンインストール|제거|삭제)")
         .is_match(label)
 }
 
@@ -243,9 +245,14 @@ impl Screen<'_> {
 
     /// An element: its own node and the nodes in it.
     fn parts(&self, owner: usize) -> Vec<&Node> {
+        let (l, t, r, b) = self.nodes[owner].bounds;
+        let inside = |n: &Node| {
+            let x = n.bounds;
+            n.idx > owner && x.0 >= l && x.1 >= t && x.2 <= r && x.3 <= b
+        };
         self.nodes
             .iter()
-            .filter(|n| n.idx == owner || n.focus_owner == Some(owner))
+            .filter(|n| n.idx == owner || n.focus_owner == Some(owner) || inside(n))
             .collect()
     }
 
@@ -257,13 +264,16 @@ impl Screen<'_> {
         let what = what.join(" / ");
         let no = |why: &str| {
             Err(format!(
-                "REFUSED by tv-mcp policy: {why} (element \"{what}\"). It can erase the TV. The server never does this step: the user must do it with the remote. Go away with `back`."
+                "REFUSED by tv-mcp policy: {why} (element \"{what}\"). It can erase the TV or remove something from it. The server never does this step: the user must do it with the remote. Go away with `back`."
             ))
         };
         if labels.iter().any(|l| erases(l)) || parts.iter().any(|n| rid_erases(n)) {
-            return no("this element starts a reset or an erase");
+            return no("this element starts a reset, an erase or a removal");
         }
-        if parts.iter().any(|n| is_cancel_button(n))
+        // A box with a cancel button in it is not a cancel button.
+        let own = |n: &Node| n.idx == parts[0].idx || n.focus_owner == Some(parts[0].idx);
+        let ok_button = parts.iter().any(|n| is_ok_button(n));
+        if (!ok_button && parts.iter().any(|n| is_cancel_button(n) && own(n)))
             || (!labels.is_empty() && labels.iter().all(|l| leaves(l)))
         {
             return Ok(());
@@ -271,13 +281,12 @@ impl Screen<'_> {
         if is_reset_activity(self.component) {
             return no("this is a reset or erase screen");
         }
-        let ok_button = parts.iter().any(|n| is_ok_button(n));
         let warned = self
             .nodes
             .iter()
             .any(|n| warns(&n.label()) || rid_erases(n));
-        if warned && (ok_button || confirms(&what)) {
-            return no("this can confirm a reset or an erase that the screen shows");
+        if warned && (ok_button || what.split(" / ").any(confirms)) {
+            return no("this can confirm a reset, an erase or a removal that the screen shows");
         }
         let steps = |n: &Node| {
             rid_name(n).starts_with("guidedactions") || rid_name(n).starts_with("guidance_")
@@ -627,7 +636,15 @@ mod tests {
             assert!(focus(SETTINGS, &[text, "About"], 0), "{text}");
         }
         let text = "This will erase all data from the TV";
-        for b in ["OK", "Yes", "Continue", "Delete", " next ", ""] {
+        for b in [
+            "OK",
+            "Yes",
+            "Continue",
+            "Delete",
+            " next ",
+            "",
+            "OK / You cannot go back",
+        ] {
             assert!(!focus(SETTINGS, &[text, b], 1), "{b}");
             assert!(focus(SETTINGS, &["Bluetooth", b], 1), "{b}");
         }

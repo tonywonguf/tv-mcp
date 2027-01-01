@@ -22,6 +22,15 @@ fn typed_text_does_not_go_into_the_action_log() {
 }
 
 #[test]
+fn an_address_cannot_make_a_second_line_in_the_action_log() {
+    let mut tv = Tv::new("forge", TUBE);
+    tv.call("launch", json!({"uri": "https://x.y/\n1 key HOME"}))
+        .unwrap();
+    let text = std::fs::read_to_string(tv.dir.join("state/tv-mcp/actions.log")).unwrap();
+    assert_eq!(text.lines().count(), 1, "{text}");
+}
+
+#[test]
 fn the_server_does_not_start_without_a_target() {
     let out = std::process::Command::new(env!("CARGO_BIN_EXE_tv-mcp"))
         .env_remove("TV_ADB_SERIAL")
