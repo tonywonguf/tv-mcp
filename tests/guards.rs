@@ -659,3 +659,100 @@ fn force_while_blind_is_a_forced_action() {
     tv.set("sessions", PLAYS);
     refused(tv.call("key", json!({"keys": "down"})), "plays");
 }
+
+#[test]
+fn a_description_beside_the_text_does_not_hide_a_format_or_factory_button() {
+    let mut tv = Tv::new("desc", SETTINGS);
+    for (text, desc) in [
+        ("Format", "USB drive"),
+        ("Factory", "Open"),
+        ("USB drive", "Format"),
+        ("Open", "Factory"),
+    ] {
+        tv.set(
+            "ui.xml",
+            &format!("<?xml version='1.0'?><hierarchy rotation=\"0\"><node text=\"{text}\" content-desc=\"{desc}\" focusable=\"true\" clickable=\"true\" focused=\"true\" bounds=\"[0,0][100,100]\"/></hierarchy>"),
+        );
+        refused(tv.call("key", json!({"keys": "ok"})), "reset, an erase");
+        refused(tv.call("tap", json!({"x": 5, "y": 5})), "reset, an erase");
+        assert!(tv.sent().is_empty(), "{text} / {desc}");
+    }
+}
+
+#[test]
+fn a_call_that_gives_no_input_does_not_make_the_input_of_a_person_ours() {
+    for (name, tool, args, err) in [
+        (
+            "stop",
+            "shell",
+            json!({"cmd": "am force-stop org.smarttube.stable"}),
+            "",
+        ),
+        (
+            "cast",
+            "shell",
+            json!({"cmd": "am broadcast -n org.example.testapp/.R -a org.example.testapp.GO"}),
+            "",
+        ),
+        (
+            "service",
+            "shell",
+            json!({"cmd": "am start-foreground-service -p org.example.testapp"}),
+            "",
+        ),
+        ("pause", "shell", json!({"cmd": "media dispatch pause"}), ""),
+        ("typed", "text", json!({"text": ""}), ""),
+        (
+            "failed",
+            "launch",
+            json!({"uri": "plex://x"}),
+            "Error: Activity not started",
+        ),
+        (
+            "shfail",
+            "shell",
+            json!({"cmd": "am start -n org.smarttube.stable/.Main"}),
+            "Error: Activity not started",
+        ),
+    ] {
+        let mut tv = Tv::new(name, TUBE);
+        if !err.is_empty() {
+            tv.set("err", err);
+        }
+        let _ = tv.call(tool, args);
+        tv.set("sessions", PLAYS);
+        refused(tv.call("key", json!({"keys": "down"})), "plays");
+    }
+}
+
+#[test]
+fn a_video_that_the_agent_started_is_ours() {
+    for (name, tool, args) in [
+        ("launched", "launch", json!({"app": "youtube"})),
+        (
+            "shstart",
+            "shell",
+            json!({"cmd": "am start -n org.smarttube.stable/.Main"}),
+        ),
+        (
+            "shactivity",
+            "shell",
+            json!({"cmd": "am start-activity -n org.smarttube.stable/.Main"}),
+        ),
+        ("shplay", "shell", json!({"cmd": "media dispatch play"})),
+        (
+            "shsession",
+            "shell",
+            json!({"cmd": "cmd media_session dispatch play"}),
+        ),
+        ("shtap", "shell", json!({"cmd": "input tap 1 1"})),
+        ("typed-ok", "text", json!({"text": "a"})),
+        ("enter", "text", json!({"text": "", "submit": true})),
+        ("cleared", "text", json!({"text": "", "clear": true})),
+    ] {
+        let mut tv = Tv::new(name, TUBE);
+        tv.call(tool, args).unwrap();
+        tv.set("sessions", PLAYS);
+        tv.call("key", json!({"keys": "down"})).unwrap();
+    }
+}

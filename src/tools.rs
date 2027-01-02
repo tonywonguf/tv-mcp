@@ -756,7 +756,9 @@ fn text(adb: &Adb, a: &Value) -> Result<String, String> {
         result = before_space(adb, &pass, sent > 0)
             .and_then(|_| act(adb, &pass, "input keyevent KEYCODE_ENTER").map(|_| ()));
     }
-    if sent > 0 || result.is_ok() {
+    let clear = b(a, "clear").unwrap_or(false);
+    // An empty text with no clear and no Enter gives the TV no input.
+    if clear || sent > 0 || (submit && result.is_ok()) {
         stamp(adb, &pass);
     }
     log_action(&format!("text ({sent} chars)"));
@@ -1061,13 +1063,30 @@ fn launch(adb: &Adb, a: &Value) -> Result<String, String> {
         adb.testapp_dry(&pass)?;
     }
     let o = adb.act(&pass, &cmd)?;
-    stamp(adb, &pass);
-    let failed = |l: &str| l.starts_with("Error") || l.starts_with("Exception");
-    if o.lines().any(failed) {
+    if failed(&o) {
         return Err(format!("launch failed: {}", o.trim()));
     }
+    stamp(adb, &pass);
     log_action(&format!("launch {desc}"));
     Ok(format!("started {}", desc.trim()))
+}
+
+/// Did `am start` refuse?
+fn failed(out: &str) -> bool {
+    out.lines()
+        .any(|l| l.starts_with("Error") || l.starts_with("Exception"))
+}
+
+/// Can what plays after this shell command be ours? Only input, a start of an activity that
+/// Android did not refuse, and a dispatch of play. A stop or a broadcast starts nothing that
+/// the server can see, so the last input stays with the person.
+fn makes_it_ours(cmd: &Checked, out: &str) -> bool {
+    let starts = |with: &str| cmd.line.starts_with(with);
+    match cmd.effect {
+        Effect::Input(_) => true,
+        _ if starts("am start ") || starts("am start-activity ") => !failed(out),
+        _ => starts("media dispatch play") || starts("cmd media_session dispatch play"),
+    }
 }
 
 fn opens_testapp(cmd: &Checked) -> bool {
@@ -1303,7 +1322,9 @@ fn shell(adb: &Adb, a: &Value) -> Result<String, String> {
         } else {
             before_shell(adb, &pass, &cmd)?;
             let o = adb.act(&pass, &cmd)?;
-            stamp(adb, &pass);
+            if makes_it_ours(&cmd, &o) {
+                stamp(adb, &pass);
+            }
             o
         }
     };

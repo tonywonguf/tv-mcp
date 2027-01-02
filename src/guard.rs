@@ -267,7 +267,13 @@ impl Screen<'_> {
                 "REFUSED by tv-mcp policy: {why} (element \"{what}\"). It can erase the TV or remove something from it. The server never does this step: the user must do it with the remote. Go away with `back`."
             ))
         };
-        if labels.iter().any(|l| erases(l)) || parts.iter().any(|n| rid_erases(n)) {
+        // The text and the description count one by one too: a word such as "Format" must not
+        // pass because the element has a second text beside it.
+        if labels.iter().any(|l| erases(l))
+            || parts
+                .iter()
+                .any(|n| erases(&n.text) || erases(&n.desc) || rid_erases(n))
+        {
             return no("this element starts a reset, an erase or a removal");
         }
         // A box with a cancel button in it is not a cancel button.
